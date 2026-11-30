@@ -9,6 +9,7 @@ namespace Aurora\Modules\Calendar\Storages;
 use Afterlogic\DAV\CalDAV\Backend\PDO;
 use Afterlogic\DAV\CalDAV\Shared\Calendar;
 use Afterlogic\DAV\CalDAV\SharedWithAll\Calendar as SharedWithAllCalendar;
+use Afterlogic\DAV\Constants;
 use Afterlogic\DAV\Server;
 use Aurora\System\Api;
 use GuzzleHttp\Client;
@@ -1757,6 +1758,75 @@ class Sabredav extends \Aurora\System\Managers\AbstractStorage
         }
 
         return false;
+    }
+
+    /**
+     * Apply an update to the current contents of an existing calendar object.
+     *
+     * @param callable(VCalendar): (VCalendar|false|null) $fUpdate Return null when no write is needed.
+     * @return VCalendar|false|null The saved contents, failure, or no change.
+     */
+    public function updateExistingEventAtomically($sUserPublicId, $sCalendarId, $sEventId, callable $fUpdate)
+    {
+        $this->init($sUserPublicId);
+        $oCalDAVCalendar = $this->getCalDAVCalendar($sCalendarId);
+        $oCalendar = $this->parseCalendar($oCalDAVCalendar);
+        if (!$oCalendar || $oCalendar->Subscribed || $oCalendar->Access === \Aurora\Modules\Calendar\Enums\Permission::Read) {
+            return false;
+        }
+
+        $oEvent = $this->getCalDAVCalendarObject($oCalDAVCalendar, $sEventId);
+        if (!$oEvent) {
+            return false;
+        }
+
+        $sEventUrl = $oEvent->getName();
+        $oPdo = Api::GetPDO();
+        if (!$oPdo || $oPdo->inTransaction()) {
+            return false;
+        }
+
+        try {
+            if (!$oPdo->beginTransaction()) {
+                return false;
+            }
+            // Lock the row and read its current contents, bypassing cached DAV objects.
+            $sTable = Api::GetSettings()->DBPrefix . Constants::T_CALENDAROBJECTS;
+            $oStatement = $oPdo->prepare("SELECT calendardata FROM $sTable WHERE calendarid = ? AND uri = ? FOR UPDATE");
+            $oStatement->execute([$oCalendar->IntId, $sEventUrl]);
+            $sData = $oStatement->fetchColumn();
+            $oStatement->closeCursor();
+            if (!is_string($sData)) {
+                return false;
+            }
+
+            $oCurrent = \Sabre\VObject\Reader::read($sData);
+            if (!$oCurrent instanceof VCalendar) {
+                return false;
+            }
+            $oUpdated = $fUpdate($oCurrent);
+            if (!$oUpdated instanceof VCalendar) {
+                return $oUpdated;
+            }
+
+            $sPath = $oCalendar->Url . '/' . $sEventUrl;
+            $oServer = Server::getInstance();
+            Server::setUser($sUserPublicId);
+            $oServer->httpRequest->setUrl($sPath);
+            if (!$oServer->updateFile($sPath, $oUpdated->serialize()) || !$oPdo->commit()) {
+                return false;
+            }
+
+            unset($this->CalDAVCalendarObjectsCache[$oCalDAVCalendar->getName()]);
+            return $oUpdated;
+        } catch (\PDOException | \Sabre\DAV\Exception $oException) {
+            Api::LogException($oException);
+            return false;
+        } finally {
+            if ($oPdo->inTransaction()) {
+                $oPdo->rollBack();
+            }
+        }
     }
 
     /**
