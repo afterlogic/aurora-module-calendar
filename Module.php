@@ -975,13 +975,23 @@ class Module extends \Aurora\System\Module\AbstractLicensedModule
         $oApiIntegrator = \Aurora\System\Managers\Integrator::getInstance();
 
         if ($oApiIntegrator) {
+            $oSettings = &\Aurora\System\Api::GetSettings();
+            $oCoreClientModule = \Aurora\System\Api::GetModule('CoreWebclient');
+            if ($oCoreClientModule instanceof \Aurora\Modules\CoreWebclient\Module) {
+                $sVueHtml = $oCoreClientModule->RenderVueDesktop();
+                if ($sVueHtml !== null) {
+                    if ($oSettings->XFrameOptions !== '') {
+                        @\header('X-Frame-Options: ' . $oSettings->XFrameOptions);
+                    }
+                    return $sVueHtml;
+                }
+            }
             \Aurora\Modules\CoreWebclient\Module::Decorator()->SetHtmlOutputHeaders();
 
             if (!strpos(strtolower($_SERVER['HTTP_USER_AGENT']), 'firefox')) {
                 @\header('Last-Modified: ' . \gmdate('D, d M Y H:i:s') . ' GMT');
             }
 
-            $oSettings = &\Aurora\System\Api::GetSettings();
             if (($oSettings->CacheCtrl && isset($_COOKIE['aft-cache-ctrl']))) {
                 \Aurora\System\Api::setCookie(
                     'aft-cache-ctrl',
@@ -992,7 +1002,6 @@ class Module extends \Aurora\System\Module\AbstractLicensedModule
                 \MailSo\Base\Http::NewInstance()->StatusHeader(304);
                 exit();
             }
-            $oCoreClientModule = \Aurora\System\Api::GetModule('CoreWebclient');
             if ($oCoreClientModule instanceof \Aurora\System\Module\AbstractModule) {
                 $sResult = file_get_contents($oCoreClientModule->GetPath() . '/templates/Index.html');
                 if (is_string($sResult)) {
